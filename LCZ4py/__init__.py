@@ -15,4 +15,4 @@ from .local import *  # noqa: F401,F403
 
 __all__ = list(general.__all__) + list(local.__all__)
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
