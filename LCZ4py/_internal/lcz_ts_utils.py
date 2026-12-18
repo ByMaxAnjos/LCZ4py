@@ -1066,6 +1066,8 @@ def _break_gaps_numpy(
     values_np : float array, same length.
     threshold_h : gap size in hours above which a break is inserted.
     """
+    # datetime64[ns].tolist() yields raw ints; [us] yields datetime objects.
+    dates_np = np.asarray(dates_np).astype("datetime64[us]")
     if len(dates_np) <= 1:
         return list(dates_np), list(values_np)
     gaps_h = np.diff(dates_np.astype("datetime64[s]")).astype(np.float64) / 3600
