@@ -11,6 +11,9 @@ Two sources, both keyless/anonymous:
 - ``source="sentinel3"``: Sentinel-3 SLSTR LST, STAC-searchable on Planetary
   Computer. Curvilinear per-pixel lat/lon grid; regridded via nearest-
   neighbor (scipy.spatial.cKDTree, the same tool used in lcz_krige.py).
+- ``source="landsat"``: Landsat 8/9 surface temperature (lwir11), 100 m native
+  (30 m distributed), global, 8-16 day revisit — the sharpest option; use a
+  date window of a month or more.
 - ``source="both"``: per day, try GOES first (finer native resolution over
   the Americas), fall back to Sentinel-3.
 
@@ -382,6 +385,8 @@ def _cache_key(
 ) -> str:
     bbox = ",".join(f"{v:.4f}" for v in grid.bbox_wgs84)
     raw = f"{source}|{satellite}|{bbox}|{start_date}|{end_date}|{target_hour}"
+    if source == "landsat":
+        raw += "|qa-v1"  # cloud-masked; invalidates earlier unmasked caches
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
@@ -1005,6 +1010,70 @@ def _ingest_sentinel3(
     return dict(sorted(out.items()))
 
 
+def _ingest_landsat(
+    grid: _TargetGrid,
+    start_date: str,
+    end_date: str,
+    lang: str,
+    verbose: bool,
+    max_cloud_cover: float = 50.0,
+) -> dict[str, np.ndarray]:
+    """One Landsat 8/9 surface-temperature (lwir11) mosaic per acquisition date.
+
+    Native thermal resolution is 100 m (distributed resampled to 30 m), so the
+    LCZ grid (~100 m) is matched without loss. Revisit is 8-16 days: use a
+    window of at least a month.
+    """
+    # Lazy import: lcz_get_planetary_computer imports this module.
+    from LCZ4py.general.lcz_get_planetary_computer import (
+        _fetch_asset_mosaic,
+        _search_items,
+    )
+
+    _require_xarray()
+    items = _search_items(
+        "landsat-c2-l2", grid, start_date, end_date, True, "eo:cloud_cover",
+        max_cloud_cover, 200, lang,
+    )
+    by_day: dict[str, list] = {}
+    for item in items:
+        if item.properties.get("platform") not in ("landsat-8", "landsat-9"):
+            continue  # Landsat 7 has scan-line gaps
+        dt = getattr(item, "datetime", None)
+        if dt is not None:
+            by_day.setdefault(dt.date().isoformat(), []).append(item)
+
+    template = _rio_template(grid)
+    out: dict[str, np.ndarray] = {}
+    R = rasterio.enums.Resampling
+    for day_key in sorted(by_day):
+        kelvin = np.full(grid.shape, np.nan, dtype=np.float32)
+        for item in by_day[day_key]:  # adjacent rows of the same pass
+            try:
+                dn, _ = _fetch_asset_mosaic(
+                    [item], "lwir11", grid, template, R.bilinear,
+                    "landsat-c2-l2", lang, False,
+                )
+                qa, _ = _fetch_asset_mosaic(
+                    [item], "qa_pixel", grid, template, R.nearest,
+                    "landsat-c2-l2", lang, False,
+                )
+            except Exception as exc:  # noqa: BLE001 - skip this scene
+                logger.warning("Landsat scene %s skipped: %s", item.id, exc)
+                continue
+            # QA_PIXEL bits: 1 dilated cloud, 2 cirrus, 3 cloud, 4 shadow, 5 snow
+            bad = (np.nan_to_num(qa).astype(np.uint16) & 0b111110) != 0
+            # Collection 2 L2 ST_B10: Kelvin = DN * 0.00341802 + 149.0 (0 = nodata)
+            k = np.where((dn > 0) & ~bad, dn * 0.00341802 + 149.0, np.nan)
+            fill = np.isnan(kelvin) & np.isfinite(k)
+            kelvin[fill] = k[fill]
+        if np.isfinite(kelvin[grid.valid_mask]).any():
+            out[day_key] = kelvin
+        elif verbose:
+            logger.warning("%s (no valid pixels)", lcz_msg("lst_day_skipped", lang, date=day_key))
+    return out
+
+
 # ── Stack assembly / writing ──────────────────────────────────────────────────
 
 
@@ -1100,9 +1169,9 @@ def lcz_get_lst(
     ----------
     x : str or Path
         Path to an existing LCZ map GeoTIFF (e.g. from ``lcz_get_map``).
-    source : {"goes", "sentinel3", "both"}
+    source : {"goes", "sentinel3", "landsat", "both"}
         "goes" (Americas only, ~2km CONUS grid), "sentinel3" (global, ~1km),
-        or "both" (GOES where available, Sentinel-3 fallback per day).
+        "landsat" (global, 100m native / 30m, 8-16 day revisit), or "both" (GOES where available, Sentinel-3 fallback per day).
     start_date, end_date : str
         ISO dates ("YYYY-MM-DD"), inclusive.
     satellite : str
@@ -1135,13 +1204,12 @@ def lcz_get_lst(
         ``array`` is (n_days, H, W) float32, in the requested ``units``, with
         NaN outside the LCZ map's valid pixels or wherever no usable scene
         was found; ``dates[i]`` gives the ISO date for band ``i``.
-        ``path`` (when ``cache=True``) always points at the Kelvin cache
-        file, regardless of ``units`` — read ``result.array``/the ``isave``
-        copy for data in the requested units.
+        ``path`` (when ``cache=True``) is a GeoTIFF in the requested
+        ``units`` (Celsius by default).
     """
     source = str(source).strip().lower()
-    if source not in ("goes", "sentinel3", "both"):
-        raise ValueError("source must be 'goes', 'sentinel3', or 'both'")
+    if source not in ("goes", "sentinel3", "landsat", "both"):
+        raise ValueError("source must be 'goes', 'sentinel3', 'landsat', or 'both'")
 
     satellite = str(satellite).strip().lower()
     if satellite not in GOES_SATELLITE_CONTAINERS:
@@ -1229,6 +1297,9 @@ def lcz_get_lst(
             for day, arr in s3_scenes.items():
                 scenes.setdefault(day, arr)  # GOES takes priority when both cover a day
 
+        if source == "landsat":
+            scenes.update(_ingest_landsat(grid, start_date, end_date, lang, verbose))
+
         if not scenes:
             raise ValueError(
                 lcz_msg(
@@ -1252,8 +1323,17 @@ def lcz_get_lst(
                 logger.warning("Could not write the LST cache %s: %s", cache_path, exc)
 
     # `array` (from cache or freshly assembled) is always Kelvin at this point.
+    result_path = cache_path if cache and cache_path and os.path.exists(cache_path) else None
     if units == "C":
         array = _kelvin_to_celsius(array)
+        if result_path:
+            # Same grid in Celsius, so plotting `result.path` shows Celsius.
+            c_path = result_path[:-4] + "_C.tif"
+            try:
+                _write_lst_stack(c_path, array, dates, grid, units="C")
+                result_path = c_path
+            except Exception as exc:  # noqa: BLE001 - fall back to the Kelvin file
+                logger.warning("Could not write the Celsius copy %s: %s", c_path, exc)
 
     if isave:
         os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -1263,7 +1343,7 @@ def lcz_get_lst(
             logger.info("Saved: %s", os.path.abspath(out_path))
 
     return LCZLSTResult(
-        path=cache_path if cache and cache_path and os.path.exists(cache_path) else None,
+        path=result_path,
         array=array,
         dates=dates,
         units=units,
