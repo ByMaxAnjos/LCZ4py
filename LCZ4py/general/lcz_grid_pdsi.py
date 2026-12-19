@@ -61,7 +61,7 @@ _VALID_SOURCES = ("terraclimate", "noaa_psl")
 _VALID_RESAMPLING = ("average", "bilinear", "nearest")
 _SOURCE_YEAR_RANGE = {"terraclimate": (1950, 2025), "noaa_psl": (1850, 2018)}
 _SOURCE_VAR = {"terraclimate": "PDSI", "noaa_psl": "pdsi"}
-_TERRACLIMATE_URL = "https://climate.northwestknowledge.net/TERRACLIMATE-DATA/TerraClimate_PDSI_{year:04d}.nc"
+_TERRACLIMATE_URL = "https://thredds.northwestknowledge.net/thredds/fileServer/TERRACLIMATE_ALL/data/TerraClimate_PDSI_{year:04d}.nc"
 _NOAA_PSL_URL = "https://downloads.psl.noaa.gov/Datasets/dai_pdsi/pdsi.mon.mean.selfcalibrated.nc"
 _NOAA_PSL_FILENAME = "pdsi.mon.mean.selfcalibrated.nc"
 

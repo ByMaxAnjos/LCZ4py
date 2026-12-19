@@ -1246,10 +1246,10 @@ LCZ_MESSAGES: dict[str, dict[str, Any]] = {
         "zh": "GHAP 尚未公开发布 NO2 数据，已跳过。",
     },
     "grid_ghap_invalid_pollutants": {
-        "en": "Invalid pollutant(s): {bad}. Use: pm25, o3, co.",
-        "pt": "Poluente(s) inválido(s): {bad}. Use: pm25, o3, co.",
-        "es": "Contaminante(s) inválido(s): {bad}. Use: pm25, o3, co.",
-        "zh": "无效污染物：{bad}。请使用：pm25, o3, co。",
+        "en": "Invalid pollutant(s): {bad}. Use: pm25, no2, o3, co.",
+        "pt": "Poluente(s) inválido(s): {bad}. Use: pm25, no2, o3, co.",
+        "es": "Contaminante(s) inválido(s): {bad}. Use: pm25, no2, o3, co.",
+        "zh": "无效污染物：{bad}。请使用：pm25, no2, o3, co。",
     },
     "grid_ghap_no_pollutants": {
         "en": "No pollutants left after filtering.",

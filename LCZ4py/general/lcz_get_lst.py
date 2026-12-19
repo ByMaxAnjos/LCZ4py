@@ -85,6 +85,7 @@ OUTPUT_DIR = "LCZ4r_output"
 DEFAULT_CACHE_DIR = "~/.lcz4r_cache"
 
 PC_STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1"
+PC_SAS_URL = "https://planetarycomputer.microsoft.com/api/sas/v1"
 SENTINEL3_LST_COLLECTION = "sentinel-3-slstr-lst-l2-netcdf"
 
 GOES_ACCOUNT = "goeseuwest"
@@ -468,7 +469,7 @@ def _get_sas_token(account: str, container: str, *, force_refresh: bool = False)
         try:
             resp = _request(
                 "GET",
-                f"{PC_STAC_URL}/sas/v1/token/{account}/{container}",
+                f"{PC_SAS_URL}/token/{account}/{container}",
                 timeout=httpx.Timeout(30.0, connect=10.0),
             )
             data = resp.json()
@@ -563,11 +564,23 @@ def _download_to_temp(
     raise RuntimeError(f"download failed after {attempts} attempts: {url}") from last_exc
 
 
-def _goes_in_view(grid: _TargetGrid) -> bool:
+# Sub-satellite longitudes; full-disk LST is usable out to ~70 deg of the sub-point.
+GOES_SUBLON = {"goes16": -75.2, "goes17": -137.2, "goes18": -137.0}
+
+
+def _goes_product(grid: _TargetGrid, satellite: str = "goes16") -> Optional[str]:
+    """ABI-L2-LSTC (CONUS) if the centre is inside it, else ABI-L2-LSTF (full disk), else None."""
     x0, y0, x1, y1 = grid.bbox_wgs84
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     bx0, by0, bx1, by1 = GOES_CONUS_BBOX
-    return bx0 <= cx <= bx1 and by0 <= cy <= by1
+    if bx0 <= cx <= bx1 and by0 <= cy <= by1:
+        return "ABI-L2-LSTC"
+    dlon = (cx - GOES_SUBLON[satellite] + 180) % 360 - 180
+    return "ABI-L2-LSTF" if abs(dlon) <= 70 and abs(cy) <= 70 else None
+
+
+def _goes_in_view(grid: _TargetGrid, satellite: str = "goes16") -> bool:
+    return _goes_product(grid, satellite) is not None
 
 
 def _pick_goes_hour_file(
@@ -575,8 +588,9 @@ def _pick_goes_hour_file(
     sat_code: str,
     day: date,
     target_hour: float,
+    product: str = "ABI-L2-LSTC",
 ) -> Optional[str]:
-    """Closest available GOES LSTC file for ``day`` around ``target_hour``."""
+    """Closest available GOES LST file for ``day`` around ``target_hour``."""
     token = _get_sas_token(GOES_ACCOUNT, container)
     doy = day.timetuple().tm_yday
     base_hour = int(round(target_hour))
@@ -585,7 +599,7 @@ def _pick_goes_hour_file(
         hour = base_hour + offset
         if not (0 <= hour <= 23):
             continue
-        prefix = f"ABI-L2-LSTC/{day.year}/{doy:03d}/{hour:02d}/"
+        prefix = f"{product}/{day.year}/{doy:03d}/{hour:02d}/"
         try:
             files = _list_blobs(GOES_ACCOUNT, container, prefix, token)
         except Exception as exc:  # noqa: BLE001 - try the next candidate hour
@@ -723,7 +737,8 @@ def _ingest_goes(
     max_workers: int = DEFAULT_MAX_WORKERS,
 ) -> dict[str, np.ndarray]:
     """Fetch/regrid one GOES scene per day, in parallel, ordered by date."""
-    if not _goes_in_view(grid):
+    product = _goes_product(grid, satellite)
+    if product is None:
         raise ValueError(lcz_msg("lst_source_out_of_bounds", lang))
     _require_xarray()
 
@@ -737,7 +752,7 @@ def _ingest_goes(
     def _fetch_day(day: date) -> tuple[str, Optional[np.ndarray], Optional[str]]:
         day_key = day.isoformat()
         try:
-            blob_name = _pick_goes_hour_file(container, sat_code, day, target_hour)
+            blob_name = _pick_goes_hour_file(container, sat_code, day, target_hour, product)
         except Exception as exc:  # noqa: BLE001 - day is skipped, not fatal
             return day_key, None, f"listing failed: {exc}"
         if blob_name is None:

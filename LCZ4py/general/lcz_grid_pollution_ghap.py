@@ -2,8 +2,9 @@
 cropped to an LCZ map's footprint.
 
 GHAP (Wei et al., doi:10.5281/zenodo.10800980) provides AI-generated
-ground-level pollutant fields: PM2.5 (1km, daily/monthly/annual, 2017-2022),
-O3 (10km, annual, 2000-2020), CO (1km, annual, 2019-2022). Zenodo, no auth.
+ground-level pollutant fields: PM2.5 V2 (1km, daily/monthly/annual, 2000-2022), NO2 (1km, daily/monthly
+2018-2022, annual 2019-2022), O3 (10km, annual, 2000-2020), CO (1km,
+annual, 2019-2022). Zenodo, no auth.
 
 Output is a multi-band GeoTIFF (one band per pollutant x period), float32
 with NaN nodata, pixel-aligned to the input LCZ map's grid — the same
@@ -53,44 +54,71 @@ from LCZ4py._internal.i18n_messages import lcz_msg
 logger = logging.getLogger(__name__)
 
 OUTPUT_DIR = "LCZ4r_output"
-_VALID_POLLUTANTS = ("pm25", "o3", "co")
+_VALID_POLLUTANTS = ("pm25", "no2", "o3", "co")
 _VALID_RESOLUTIONS = ("daily", "monthly", "annual")
 _VALID_RESAMPLING = ("average", "bilinear", "nearest")
 _ANNUAL_ONLY = ("o3", "co")
 
+_PM25_YEAR = {
+    2000: "21851441", 2001: "21921036", 2002: "21921038", 2003: "21921041",
+    2004: "21921043", 2005: "21921045", 2006: "21921047", 2007: "21921049",
+    2008: "21921051", 2009: "21921053", 2010: "21921055", 2011: "21919864",
+    2012: "21961613", 2013: "21895946", 2014: "21887945", 2015: "21862154",
+    2016: "21862242", 2017: "21882427", 2018: "21881606", 2019: "21874560",
+    2020: "21873781", 2021: "21851962", 2022: "18444913",
+}
+_NO2_YEAR = {2018: "21831472", 2019: "21807846", 2020: "21789453",
+             2021: "21783772", 2022: "21777031"}
+# Zenodo record per (pollutant, resolution): a str, or {year: str}.
+# Synced with climasus4r sus_grid_pollution_ghap.R (.ghap_records).
 _RECORDS = {
-    "pm25": {"monthly": "10800980", "annual": "10800980",
-              "daily": {2017: "10801181", 2018: "10795801", 2019: "10799037",
-                        2020: "10800555", 2021: "10799203", 2022: "10795662"}},
+    "pm25": {"annual": "21975240", "monthly": _PM25_YEAR, "daily": _PM25_YEAR},
+    "no2": {"annual": _NO2_YEAR, "monthly": _NO2_YEAR, "daily": _NO2_YEAR},
     "o3": {"annual": "10208188"},
     "co": {"annual": "14207363"},
 }
 _AVAIL_YEARS = {
-    "pm25": {"daily": range(2017, 2023), "monthly": range(2017, 2023), "annual": range(2017, 2023)},
+    "pm25": {"daily": range(2000, 2023), "monthly": range(2000, 2023), "annual": range(2000, 2023)},
+    "no2": {"daily": range(2018, 2023), "monthly": range(2018, 2023), "annual": range(2019, 2023)},
     "o3": {"annual": range(2000, 2021)},
     "co": {"annual": range(2019, 2023)},
 }
-_RES_CODE = {"pm25": "1K", "o3": "1K", "co": "1K"}
-_P_FNAME = {"pm25": "PM2.5", "o3": "O3", "co": "CO"}
+_RES_CODE = {"pm25": "1K", "no2": "1K", "o3": "1K", "co": "1K"}
+_P_FNAME = {"pm25": "PM2.5", "no2": "NO2", "o3": "O3", "co": "CO"}
+_VERSION = {"pm25": "V2", "no2": "V1", "o3": "V1", "co": "V1"}
+
+
+def _first_month(pollutant: str, year: int) -> int:
+    """NO2 2018 starts in July; everything else in January."""
+    return 7 if (pollutant == "no2" and year == 2018) else 1
+
 
 def _file_info(pollutant: str, resolution: str, year: int, month: Optional[int] = None) -> tuple[str, str]:
-    p_fname = _P_FNAME[pollutant]
-    res_code = _RES_CODE[pollutant]
+    p, rc, ver = _P_FNAME[pollutant], _RES_CODE[pollutant], _VERSION[pollutant]
     if resolution == "daily" and month is not None:
-        ym = f"{year:04d}{month:02d}"
-        filename = f"GHAP_{p_fname}_D{res_code}_{ym}_V1.zip"
-        record_id = _RECORDS[pollutant]["daily"].get(year)
-        if not record_id:
-            raise ValueError(f"No daily Zenodo record for {pollutant} year {year}.")
+        filename = f"GHAP_{p}_D{rc}_{year:04d}{month:02d}_{ver}.zip"
     elif resolution == "monthly" and month is not None:
-        ym = f"{year:04d}{month:02d}"
-        filename = f"GHAP_{p_fname}_M{res_code}_{ym}_V1.nc"
-        record_id = _RECORDS[pollutant]["monthly"]
+        filename = f"GHAP_{p}_M{rc}_{year:04d}{month:02d}_{ver}.nc"
     else:
-        filename = f"GHAP_{p_fname}_Y{res_code}_{year:04d}_V1.nc"
-        record_id = _RECORDS[pollutant]["annual"]
-    url = f"https://zenodo.org/records/{record_id}/files/{filename}?download=1"
-    return filename, url
+        resolution = "annual"
+        filename = f"GHAP_{p}_Y{rc}_{year:04d}_{ver}.nc"
+    rec = _RECORDS[pollutant][resolution]
+    record_id = rec.get(year) if isinstance(rec, dict) else rec
+    if not record_id:
+        raise ValueError(f"No Zenodo record for {pollutant} ({resolution}) year {year}.")
+    return filename, f"https://zenodo.org/records/{record_id}/files/{filename}?download=1"
+
+
+def _is_data_file(path: str) -> bool:
+    """True for ZIP / NetCDF3 / HDF5 signatures (Zenodo serves HTML with HTTP 200 on a miss)."""
+    try:
+        with open(path, "rb") as fh:
+            m = fh.read(4)
+    except OSError:
+        return False
+    if m[:2] == b"PK":
+        return zipfile.is_zipfile(path)  # truncated downloads lack the central directory
+    return m[:3] == b"CDF" or m == b"\x89HDF"
 
 
 def _read_nc_array(nc_path: str, grid, template, resampling: str) -> np.ndarray:
@@ -177,7 +205,7 @@ def _build_manifest(
     """One entry per file to download, with per-pollutant year resolution."""
     manifest: list[dict] = []
     for p in pollutants:
-        p_res = "annual" if (p in _ANNUAL_ONLY or (resolution == "daily" and p != "pm25")) else resolution
+        p_res = "annual" if p in _ANNUAL_ONLY else resolution
         if p_res != resolution and verbose:
             print(lcz_msg("grid_ghap_fallback_annual", lang, pollutant=p.upper()))
 
@@ -197,7 +225,7 @@ def _build_manifest(
 
         for yr in req_years:
             if p_res == "daily":
-                for mo in months:
+                for mo in (m for m in months if m >= _first_month(p, yr)):
                     filename, url = _file_info(p, "daily", yr, mo)
                     manifest.append(dict(
                         pollutant=p, resolution="daily", year=yr, month=mo,
@@ -205,7 +233,7 @@ def _build_manifest(
                         cache_nc=os.path.join(cache_dir, p, "daily", filename),
                     ))
             elif p_res == "monthly":
-                for mo in months:
+                for mo in (m for m in months if m >= _first_month(p, yr)):
                     filename, url = _file_info(p, "monthly", yr, mo)
                     manifest.append(dict(
                         pollutant=p, resolution="monthly", year=yr, month=mo,
@@ -243,9 +271,9 @@ def lcz_grid_pollution_ghap(
     x : str or Path
         Path to an existing LCZ map GeoTIFF (e.g. from ``lcz_get_map``).
     pollutants : str or list[str]
-        "pm25", "o3", "co", or "all". Default "pm25". ("no2" not yet public.)
+        "pm25", "no2", "o3", "co", or "all". Default "pm25".
     resolution : str
-        "daily" (PM2.5 only), "monthly" (PM2.5 only), or "annual" (all).
+        "daily" / "monthly" (PM2.5, NO2) or "annual" (all).
         O3/CO silently fall back to "annual".
     years : list[int], optional
         Defaults to all available years per pollutant/resolution.
@@ -283,9 +311,6 @@ def lcz_grid_pollution_ghap(
         pollutants = [str(p).lower() for p in pollutants]
 
     pollutants = [str(p).lower() for p in pollutants]
-    if "no2" in pollutants:
-        logger.warning(lcz_msg("grid_ghap_no2_unavailable", lang))
-        pollutants = [p for p in pollutants if p != "no2"]
     bad_p = [p for p in pollutants if p not in _VALID_POLLUTANTS]
     if bad_p:
         raise ValueError(lcz_msg(
@@ -345,10 +370,18 @@ def lcz_grid_pollution_ghap(
             for m in manifest
         }
         workers = resolve_max_workers(max_workers, len(downloads))
+        for _, (_, pth) in downloads.items():  # drop cached HTML error pages
+            if os.path.exists(pth) and not _is_data_file(pth):
+                os.remove(pth)
         available = download_many(
             downloads, use_cache=cache, verbose=verbose,
             max_workers=workers, progress_desc="GHAP",
         )
+        for fn, (_, pth) in downloads.items():
+            if available.get(fn) and not _is_data_file(pth):
+                logger.warning("GHAP: %s is not a data file (missing on Zenodo?)", fn)
+                os.remove(pth)
+                available[fn] = False
 
         template = make_template_factory(grid)
         layers: dict[str, np.ndarray] = {}

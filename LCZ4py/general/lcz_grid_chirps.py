@@ -1,8 +1,8 @@
-"""Download CHIRPS v2.0 precipitation data, cropped to an LCZ map's footprint.
+"""Download CHIRPS v3.0 precipitation data, cropped to an LCZ map's footprint.
 
 CHIRPS (Funk et al. 2015, doi:10.1038/sdata.2015.66) is a quasi-global 0.05°
 (~5 km) daily rainfall dataset from UCSB CHC, 1981-present. No authentication
-required. Source: https://data.chc.ucsb.edu/products/CHIRPS-2.0/
+required. Source: https://data.chc.ucsb.edu/products/CHIRPS/v3.0/
 
 Output is a multi-band GeoTIFF (one band per period), float32 with NaN
 nodata, pixel-aligned to the input LCZ map's grid — the same
@@ -44,7 +44,8 @@ from LCZ4py._internal.i18n_messages import lcz_msg
 logger = logging.getLogger(__name__)
 
 OUTPUT_DIR = "LCZ4r_output"
-_CHC_BASE = "https://data.chc.ucsb.edu/products/CHIRPS-2.0"
+# CHIRPS-2.0 was retired by CHC; v3.0 files are plain .tif (daily: "rnl" = ERA5-based, 1981-present)
+_CHC_BASE = "https://data.chc.ucsb.edu/products/CHIRPS/v3.0"
 _VALID_RESOLUTIONS = ("monthly", "daily", "annual")
 _VALID_RESAMPLING = ("average", "bilinear", "nearest")
 _MAX_YEAR_ANNUAL = 2024
@@ -58,14 +59,14 @@ _DAILY_MANIFEST_WARN = 400
 def _file_info(resolution: str, year: int, month: Optional[int], day: Optional[int]) -> tuple[str, str]:
     """Return ``(filename, url)`` for one CHIRPS product."""
     if resolution == "annual":
-        filename = f"chirps-v2.0.{year:04d}.tif"
-        url = f"{_CHC_BASE}/global_annual/tifs/{filename}"
+        filename = f"chirps-v3.0.{year:04d}.tif"
+        url = f"{_CHC_BASE}/annual/global/tifs/{filename}"
     elif resolution == "monthly":
-        filename = f"chirps-v2.0.{year:04d}.{month:02d}.tif.gz"
-        url = f"{_CHC_BASE}/global_monthly/tifs/{filename}"
+        filename = f"chirps-v3.0.{year:04d}.{month:02d}.tif"
+        url = f"{_CHC_BASE}/monthly/global/tifs/{filename}"
     else:
-        filename = f"chirps-v2.0.{year:04d}.{month:02d}.{day:02d}.tif.gz"
-        url = f"{_CHC_BASE}/global_daily/tifs/p05/{year:04d}/{filename}"
+        filename = f"chirps-v3.0.rnl.{year:04d}.{month:02d}.{day:02d}.tif"
+        url = f"{_CHC_BASE}/daily/final/rnl/{year:04d}/{filename}"
     return filename, url
 
 
