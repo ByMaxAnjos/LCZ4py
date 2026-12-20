@@ -437,6 +437,42 @@ class RobustSession:
         response.raise_for_status()
         return response
     
+    def download_file_parallel(
+        self,
+        url: str,
+        local_path: Union[str, Path],
+        n_parts: int = 8,
+    ) -> Path:
+        """Download via ``n_parts`` concurrent Range requests (JRC throttles per
+        connection: ~5x faster than one stream). Falls back to ``download_file``
+        when the server reports no size or no Range support."""
+        local_path = Path(local_path)
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        head = self.session.get(url, headers={"Range": "bytes=0-0"}, timeout=self.timeout, stream=True)
+        head.close()
+        m = (head.headers.get("Content-Range") or "").rpartition("/")[2]
+        if head.status_code != 206 or not m.isdigit():
+            return self.download_file(url, local_path)
+        total = int(m)
+        step = -(-total // n_parts)
+        tmp = local_path.with_suffix(local_path.suffix + ".part")
+
+        def fetch(i: int) -> bytes:
+            a, b = i * step, min(total, (i + 1) * step) - 1
+            r = self.get(url, headers={"Range": f"bytes={a}-{b}"})
+            if r.status_code != 206 or len(r.content) != b - a + 1:
+                raise IOError(f"bad range response for part {i}")
+            return r.content
+
+        try:
+            with ThreadPoolExecutor(n_parts) as ex, open(tmp, "wb") as f:
+                for chunk in ex.map(fetch, range(n_parts)):  # ordered
+                    f.write(chunk)
+            tmp.replace(local_path)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return local_path
+
     def download_file(
         self,
         url: str,
@@ -1395,36 +1431,11 @@ class UrbanParameterProcessor:
         zip_url = f"{mapping.base_url}{tile_id}.zip"
         tif_filename = f"{mapping.filename_pattern}{tile_id}.tif"
 
-        # Try vsicurl first
-        try:
-            vsi_path = f"/vsizip//vsicurl/{zip_url}/{tif_filename}"
-
-            if HAS_RIOXARRAY:
-                with rioxarray.open_rasterio(vsi_path, masked=True) as src:
-                    study_area_crs = self.lcz_shp_wgs84.to_crs(src.rio.crs)
-                    clipped = src.rio.clip(
-                        study_area_crs.geometry.values,
-                        study_area_crs.crs,
-                        drop=True,
-                        all_touched=True
-                    )
-            else:
-                clipped = self._read_window_rasterio(vsi_path, self.lcz_shp_wgs84)
-                if clipped is None:
-                    raise RuntimeError("windowed read returned no data")
-
-            self.cache.save_ghsl_tile(clipped, ghsl_type, tile_id)
-
-            if self.verbose:
-                logger.info(f"    ✓ Processed tile: {tile_id}")
-
-            return clipped
-
-        except Exception as e:
-            logger.debug(f"vsicurl failed for tile {tile_id}: {e}")
-            return self._process_ghsl_tile_fallback(
-                tile_id, ghsl_type, mapping, zip_url, tif_filename
-            )
+        # ponytail: /vsizip//vsicurl removed — it streams the whole deflate ZIP
+        # serially from a throttled server and could hang for minutes.
+        return self._process_ghsl_tile_fallback(
+            tile_id, ghsl_type, mapping, zip_url, tif_filename
+        )
 
     def _process_ghsl_tile_fallback(
         self,
@@ -1439,7 +1450,7 @@ class UrbanParameterProcessor:
 
         try:
             # Download ZIP
-            self.session.download_file(zip_url, temp_zip)
+            self.session.download_file_parallel(zip_url, temp_zip)
 
             # Extract and read
             with zipfile.ZipFile(temp_zip, 'r') as zf:
